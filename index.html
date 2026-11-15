@@ -149,6 +149,8 @@ body{background:#e9eff2;color:var(--ink);overflow:hidden;font-size:13px}
 /* v13: no redundant Apply button; short, readable auto-commit hint */
 .autosave-field-hint{font-size:10.5px;color:#66838b;line-height:1.5;margin:5px 0 1px;overflow-wrap:anywhere}
 .field>input:focus-visible{outline:2px solid #65b6ac;outline-offset:1px;border-color:#16867e}
+.source-notice{flex:none;margin:0;padding:8px 10px;border-bottom:1px solid #e5c985;background:#fff6e6;color:#805b1d;font-size:11px;line-height:1.6;white-space:pre-line;max-height:120px;overflow:auto}
+.source-notice[hidden]{display:none}
 </style><link rel="stylesheet" href="github-upload.css"></head>
 <body>
 <header class="topbar">
@@ -158,6 +160,7 @@ body{background:#e9eff2;color:var(--ink);overflow:hidden;font-size:13px}
 <div class="toolbar" id="toolbar" role="toolbar" aria-label="裁切工具">
   <div class="tool-group"><span class="tool-group-label">檔案</span>
     <label class="upload" title="匯入 SVG 原圖">開啟 SVG<input type="file" id="file" accept=".svg,image/svg+xml"></label>
+    <button id="replaceSource" disabled title="換成新版 SVG，保留所有裁切框與旋轉設定">抽換底圖</button><input type="file" id="replacementFile" accept=".svg,image/svg+xml" aria-label="選擇替換的 SVG 底圖">
     <label class="upload" title="載入裁切 JSON 設定">載入 JSON<input type="file" id="jsonfile" accept=".json,application/json"></label>
     <button id="save" title="儲存裁切設定 JSON 至輸出資料夾">儲存設定</button>
   </div>
@@ -210,7 +213,7 @@ body{background:#e9eff2;color:var(--ink);overflow:hidden;font-size:13px}
 <div id="tree" class="tree"></div>
 </div></section>
 <div class="divider-handle" id="splitLeft" aria-label="拖曳調整左側面板寬度" title="拖曳調整圖層面板寬度"></div>
-<section class="panel" id="paneCanvas" data-panel="canvas"><div class="head" data-drag-title="paneCanvas" title="拖曳標題可將面板移到任意位置"><span class="pane-title">SVG 原圖與裁切框</span><span class="pane-head-actions"><span id="modeLabel" class="tag">選取模式</span><button type="button" class="pane-icon" data-undock="paneCanvas" title="浮動此面板（拖曳標題也可以）" aria-label="浮動面板">▣</button><button type="button" class="pane-icon" data-hide="paneCanvas" title="暫藏面板，從上方「面板」重新顯示" aria-label="暫藏面板">—</button></span></div><div class="viewer" id="viewer"><div class="stage" id="stage"></div>
+<section class="panel" id="paneCanvas" data-panel="canvas"><div class="head" data-drag-title="paneCanvas" title="拖曳標題可將面板移到任意位置"><span class="pane-title">SVG 原圖與裁切框</span><span class="pane-head-actions"><span id="modeLabel" class="tag">選取模式</span><button type="button" class="pane-icon" data-undock="paneCanvas" title="浮動此面板（拖曳標題也可以）" aria-label="浮動面板">▣</button><button type="button" class="pane-icon" data-hide="paneCanvas" title="暫藏面板，從上方「面板」重新顯示" aria-label="暫藏面板">—</button></span></div><p class="source-notice" id="sourceNotice" role="status" hidden></p><div class="viewer" id="viewer"><div class="stage" id="stage"></div>
 <div class="size-overlay" id="sizeOverlay" hidden aria-label="目前裁切框的尺寸">
   <span class="size-title">裁切框尺寸</span>
   <label>寬 <input id="directW" type="number" min="1" step="1" inputmode="decimal" aria-label="裁切框寬度"></label>
@@ -294,9 +297,63 @@ function initNodes(){nodes=[];byKey=new Map();sourceKey=new WeakMap();let used=n
  Array.from(el.children).forEach((child,i)=>walk(child,path+'/'+i,[...ancestors,key]));}
  Array.from(sourceRoot.children).forEach((child,i)=>walk(child,String(i),[]));}
 function sanitize(doc){for(let el of [...doc.querySelectorAll('script,foreignObject')])el.remove();for(const el of doc.querySelectorAll('*'))for(const a of [...el.attributes]){if(/^on/i.test(a.name))el.removeAttribute(a.name);if(/^(?:href|xlink:href)$/i.test(a.name)&&/^\s*javascript:/i.test(a.value))el.removeAttribute(a.name)}}
-function loadSVG(data,filename){try{hideUndo=new WeakMap();let p=new DOMParser().parseFromString(data,'image/svg+xml');if(p.querySelector('parsererror')||p.documentElement.localName!=='svg')throw Error('SVG 內容格式無效');sanitize(p);sourceDoc=p;sourceRoot=p.documentElement;sourceName=filename;$('filename').textContent=filename;
- let vb=sourceRoot.getAttribute('viewBox');if(vb){let a=vb.trim().split(/[\s,]+/).map(Number);if(a.length!==4||!a.every(Number.isFinite)||a[2]<=0||a[3]<=0)throw Error('viewBox 無效');bounds={x:a[0],y:a[1],w:a[2],h:a[3]}}else{bounds={x:0,y:0,w:parseFloat(sourceRoot.getAttribute('width'))||1000,h:parseFloat(sourceRoot.getAttribute('height'))||1000}};
- initNodes();crops=[];selected=-1;targetKey='';pickTrail=[];pickIndex=-1;defaultHidden=new Set();globalAngle=0;syncGlobalAngleUI();initStage();setMode('select');fit();renderAll();note('載入成功：'+filename)}catch(e){alert('開啟 SVG 失敗：'+e.message)}}
+function parseSVG(data){
+ const doc=new DOMParser().parseFromString(data,'image/svg+xml'),root=doc.documentElement;
+ if(doc.querySelector('parsererror')||root.localName!=='svg')throw Error('SVG 內容格式無效');
+ sanitize(doc);
+ let nextBounds,vb=root.getAttribute('viewBox');
+ if(vb){
+  const a=vb.trim().split(/[\s,]+/).map(Number);
+  if(a.length!==4||!a.every(Number.isFinite)||a[2]<=0||a[3]<=0)throw Error('viewBox 無效');
+  nextBounds={x:a[0],y:a[1],w:a[2],h:a[3]};
+ }else{
+  nextBounds={x:0,y:0,w:parseFloat(root.getAttribute('width'))||1000,h:parseFloat(root.getAttribute('height'))||1000};
+  if(!Number.isFinite(nextBounds.w)||!Number.isFinite(nextBounds.h)||nextBounds.w<=0||nextBounds.h<=0)throw Error('SVG 寬高無效');
+ }
+ return{doc,root,bounds:nextBounds};
+}
+function loadSVG(data,filename,{preserveCrops=false}={}){
+ try{
+  if(preserveCrops&&!sourceRoot)throw Error('請先開啟 SVG，再抽換底圖');
+  // Validate before changing the current source or any crop settings.
+  const next=parseSVG(data),previousBounds=bounds,previousNodes=byKey;
+  const previousRects=preserveCrops?crops.map(it=>it.mode==='rectangle'?null:getRect(it)):[];
+  sourceDoc=next.doc;sourceRoot=next.root;sourceName=filename;bounds=next.bounds;
+  initNodes();
+  if(!preserveCrops){crops=[];selected=-1;defaultHidden=new Set();globalAngle=0;expandedKeys.clear()}
+  else{
+   // Positional keys are safe only when the element at that path is unchanged.
+   const remapped=new Map();
+   const keepReference=key=>{
+    if(!key?.startsWith('path:'))return key;
+    if(!remapped.has(key)){
+     const before=previousNodes.get(key),after=byKey.get(key);
+     remapped.set(key,before&&after&&serialize(before.el)===serialize(after.el)?key:'unmatched:'+key);
+    }
+    return remapped.get(key);
+   };
+   defaultHidden=new Set([...defaultHidden].map(keepReference));
+   for(const it of crops){it.hidden=(it.hidden||[]).map(keepReference);if(it.target)it.target=keepReference(it.target)}
+  }
+  hideUndo=new WeakMap();targetKey='';pickTrail=[];pickIndex=-1;drag=null;space=false;
+  $('viewer').classList.remove('panning');
+  $('filename').textContent=filename;$('replaceSource').disabled=false;
+  syncGlobalAngleUI();initStage();
+  if(preserveCrops)crops.forEach((it,i)=>{if(previousRects[i])changeRect(it,previousRects[i])});
+  const warnings=[];
+  if(preserveCrops){
+   if(['x','y','w','h'].some(k=>previousBounds[k]!==bounds[k]))warnings.push('新舊底圖的尺寸或座標範圍不同。已保留原裁切框座標，未自動縮放；請檢查對位。');
+   const refs=new Set([...defaultHidden,...crops.flatMap(it=>[...(it.hidden||[]),...(it.target?[it.target]:[])])]);
+   const missing=[...refs].filter(key=>!byKey.has(key));
+   if(missing.length)warnings.push('有 '+missing.length+' 個原有圖層／物件無法對應新底圖，相關設定已保留；請檢查各裁切圖的隱藏物件與裁切目標。');
+  }
+  $('sourceNotice').textContent=warnings.join('\n');$('sourceNotice').hidden=!warnings.length;
+  setMode('select');fit();renderAll();
+  document.dispatchEvent(new Event('svg-source-changed'));
+  note(preserveCrops?'已抽換底圖：'+filename+'；保留 '+crops.length+' 張裁切設定':'載入成功：'+filename);
+  return true;
+ }catch(e){alert((preserveCrops?'抽換底圖':'開啟 SVG')+'失敗：'+e.message);return false}
+}
 function initStage(){let stage=$('stage');stage.innerHTML='';stage.style.width=bounds.w+'px';stage.style.height=bounds.h+'px';stageMeasure=document.importNode(sourceRoot,true);stageMeasure.classList.add('measure');stageMeasure.setAttribute('width','100%');stageMeasure.setAttribute('height','100%');stageMeasure.setAttribute('viewBox',`${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`);
  // A dedicated invisible, non-filtered measuring copy keeps object geometry available even when hidden in the output.
  for(const info of nodes){let el=nodeInClone(stageMeasure,info.path);if(el)el.setAttribute('data-crop-key',info.key)}
@@ -723,7 +780,14 @@ $('viewer').addEventListener('pointerup',e=>{if(!drag)return;let d=drag;drag=nul
 $('viewer').addEventListener('pointercancel',()=>{drag=null;$('viewer').classList.remove('panning');renderOverlay()});
 $('viewer').addEventListener('wheel',e=>{if(!sourceRoot)return;e.preventDefault();let p=px(e),f=e.deltaY<0?1.13:1/1.13,z=Math.max(.025,Math.min(35,zoom*f));ox=p.x-(p.x-ox)*z/zoom;oy=p.y-(p.y-oy)*z/zoom;zoom=z;position();renderOverlay()},{passive:false});
 document.addEventListener('keydown',e=>{const typing=['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);if(e.code==='Space'&&!typing){space=true;e.preventDefault()}if(!typing&&!e.ctrlKey&&!e.altKey&&!e.metaKey){if(e.key.toLowerCase()==='v'){setMode('select');return}if(e.key.toLowerCase()==='r'){setMode('rect');return}}if(typing||!crops[selected])return;if(e.key==='Delete'){crops.splice(selected,1);selected=crops.length?Math.min(selected,crops.length-1):-1;renderAll();e.preventDefault()}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){let r=getRect(crops[selected]),v=e.shiftKey?10:1;changeRect(crops[selected],{...r,x:r.x+({ArrowLeft:-v,ArrowRight:v}[e.key]||0),y:r.y+({ArrowUp:-v,ArrowDown:v}[e.key]||0)});renderAll();e.preventDefault()}});document.addEventListener('keyup',e=>{if(e.code==='Space')space=false});
-$('file').onchange=async e=>{let f=e.target.files[0];if(f)loadSVG(await f.text(),f.name);e.target.value=''};
+async function openSVGFile(input,preserveCrops=false){
+ try{const f=input.files[0];if(f)loadSVG(await f.text(),f.name,{preserveCrops})}
+ catch(e){alert((preserveCrops?'抽換底圖':'開啟 SVG')+'失敗：'+e.message)}
+ finally{input.value=''}
+}
+$('file').onchange=e=>openSVGFile(e.target);
+$('replaceSource').onclick=()=>$('replacementFile').click();
+$('replacementFile').onchange=e=>openSVGFile(e.target,true);
 $('jsonfile').onchange=async e=>{try{let f=e.target.files[0];if(!f)return;let c=JSON.parse(await f.text());if(!Array.isArray(c.crops))throw Error('缺少 crops 清單');if(c.source&&sourceName&&c.source!==sourceName&&!confirm('此設定檔原本對應 '+c.source+'，確定仍要載入？'))return;
  if(c.sourceViewBox&&sourceRoot&&JSON.stringify(Object.values(c.sourceViewBox))!==JSON.stringify(Object.values(bounds)))alert('注意：新 SVG 的 viewBox 與儲存設定不同，固定裁切框可能會偏移。');
  hideUndo=new WeakMap();defaultHidden=new Set(c.defaults?.hidden||[]);

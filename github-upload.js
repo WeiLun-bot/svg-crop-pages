@@ -25,6 +25,7 @@
     el('githubConfirm').textContent = '確認上傳'; el('githubResult').hidden = true;
     controls();
   }
+  document.addEventListener('svg-source-changed', clearPlan);
   function clearSession() {
     session = ''; targets = []; folder = ''; destinationReady = false;
     el('githubAccount').textContent = '尚未登入';
